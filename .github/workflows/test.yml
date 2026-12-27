@@ -1,0 +1,49 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  mocked:
+    strategy:
+      fail-fast: false
+      matrix:
+        # Windows too: the author works on Windows, and Linux-only CI has
+        # missed Windows-only bugs in the other SDKs before.
+        os: [ubuntu-latest, windows-latest]
+        ruby: ["3.0", "3.4"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: ${{ matrix.ruby }}
+      - run: ruby -Ilib -e "Dir['test/*_test.rb'].sort.each { |f| require File.expand_path(f) }"
+      - run: gem build best_tempmail.gemspec
+
+  live:
+    name: live API
+    runs-on: ubuntu-latest
+    # A pull request from a fork cannot read secrets, so this would skip and go green.
+    if: github.event_name != 'pull_request'
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.4"
+      # A missing secret must fail loudly, not skip and report success.
+      - name: the secret must be present
+        env:
+          BTM_API_KEY: ${{ secrets.BEST_TEMPMAIL_KEY }}
+        run: |
+          if [ -z "$BTM_API_KEY" ]; then
+            echo "::error::BEST_TEMPMAIL_KEY is not set on this repository. Add it under Settings, Secrets and variables, Actions."
+            exit 1
+          fi
+      - name: live check
+        env:
+          BTM_API_KEY: ${{ secrets.BEST_TEMPMAIL_KEY }}
+        run: ruby -Ilib scripts/live_check.rb

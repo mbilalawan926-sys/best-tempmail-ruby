@@ -1,0 +1,29 @@
+name: release
+
+# Push a tag like v1.0.0 and this tests, builds and publishes the gem.
+# Needs the repository secret RUBYGEMS_API_KEY (rubygems.org > Settings >
+# API keys, scope "Push rubygem").
+on:
+  push:
+    tags: ["v*"]
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.4"
+      - name: tag matches the version in the code
+        run: |
+          v=$(ruby -Ilib -e 'require "best_tempmail/version"; print BestTempmail::VERSION')
+          [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "::error::tag $GITHUB_REF_NAME but VERSION is $v"; exit 1; }
+      - run: ruby -Ilib -e "Dir['test/*_test.rb'].sort.each { |f| require File.expand_path(f) }"
+      - run: gem build best_tempmail.gemspec
+      - name: push
+        env:
+          GEM_HOST_API_KEY: ${{ secrets.RUBYGEMS_API_KEY }}
+        run: |
+          [ -n "$GEM_HOST_API_KEY" ] || { echo "::error::RUBYGEMS_API_KEY is not set"; exit 1; }
+          gem push best_tempmail-*.gem
