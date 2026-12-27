@@ -247,6 +247,34 @@ class ClientTest < Minitest::Test
     refute(s.paths.any? { |p| p.end_with?("/wait") })
   end
 
+  def test_a_short_429_during_a_wait_pauses_and_keeps_waiting
+    waits = 0
+    serve do |r|
+      next listing([]) unless r.path.end_with?("/wait")
+
+      waits += 1
+      next json(429, { "error" => "Too many concurrent wait requests." }, "Retry-After" => "1") if waits == 1
+
+      json(200, { "message" => SUMMARY })
+    end
+    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    assert_equal "m1", @client.wait_for_message(ADDR, timeout: 10).id
+    assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - started, :>=, 0.9
+    assert_equal 2, waits
+  end
+
+  def test_a_long_429_during_a_wait_raises_at_once
+    serve do |r|
+      next listing([]) unless r.path.end_with?("/wait")
+
+      json(429, { "error" => "Daily limit reached." }, "Retry-After" => "3600")
+    end
+    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    error = assert_raises(BestTempmail::APIError) { @client.wait_for_message(ADDR, timeout: 10) }
+    assert_equal 429, error.status
+    assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - started, :<, 2
+  end
+
   def test_wait_rejects_paging_options
     serve { listing([]) }
     assert_raises(ArgumentError) { @client.wait_for_message(ADDR, limit: 5) }

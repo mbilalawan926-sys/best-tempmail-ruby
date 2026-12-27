@@ -23,6 +23,10 @@ module BestTempmail
     MAX_SERVER_WAIT = 50
     # Gap between polls when a filter is set and the long poll cannot be used.
     FILTERED_POLL_INTERVAL = 2
+    # A 429 inside a wait with no Retry-After pauses this long (seconds).
+    DEFAULT_BACKOFF = 5
+    # A longer Retry-After is a real limit (the free daily cap, say) and raises.
+    MAX_BACKOFF = 30
 
     # Every filter the message listing accepts. Unknown keys raise
     # ArgumentError at once, so a typo cannot silently widen a search.
@@ -185,20 +189,38 @@ module BestTempmail
       deadline = monotonic + timeout.to_f
       path = "/inboxes/#{esc(address)}/messages"
 
-      found = MessageList.new(request(:get, path, query: query)).messages.first
+      # A short 429 (too many waits open on one key, normal when tests run in
+      # parallel) means "try again in a moment", not "give up". Longer limits
+      # raise. Returns :busy after pausing.
+      attempt = lambda do |&blk|
+        blk.call
+      rescue APIError => e
+        pause = e.retry_after || DEFAULT_BACKOFF
+        raise unless e.status == 429 && pause <= MAX_BACKOFF
+
+        left = deadline - monotonic
+        sleep([left, pause].min) if left.positive?
+        :busy
+      end
+
+      page = attempt.call { request(:get, path, query: query) }
+      found = MessageList.new(page).messages.first unless page == :busy
       return found if found
 
       filtered = query.size > 1
       while monotonic < deadline
         if filtered
           sleep([FILTERED_POLL_INTERVAL, deadline - monotonic].min.clamp(0, FILTERED_POLL_INTERVAL))
-          found = MessageList.new(request(:get, path, query: query)).messages.first
+          page = attempt.call { request(:get, path, query: query) }
+          next if page == :busy
+
+          found = MessageList.new(page).messages.first
           return found if found
         else
           slice = [MAX_SERVER_WAIT, (deadline - monotonic).ceil].min
           slice = 1 if slice < 1
-          found = wait_once(address, slice)
-          return found if found
+          found = attempt.call { wait_once(address, slice) }
+          return found if found && found != :busy
         end
       end
       raise NoMessageError, "best-tempmail: no matching message arrived at #{address} within #{timeout}s"
